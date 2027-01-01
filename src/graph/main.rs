@@ -1,7 +1,7 @@
 use super::models::{Comment, NodeData, SubmissionMeta, Thread};
 use crate::cli::ProcessArgs;
-use crate::common::setup_reader;
-use anyhow::Result;
+use anyhow::{Context, Result};
+use fileutils::read::setup_reader;
 use indicatif::{ProgressBar, ProgressStyle};
 
 #[inline]
@@ -30,7 +30,8 @@ pub fn run_process(args: ProcessArgs) -> Result<()> {
     );
     let mut file_count = 0u32;
     for path in args.submissions {
-        let mut reader = setup_reader(path, &pb)?;
+        let mut reader = setup_reader(&path, Some(&pb))
+            .with_context(|| format!("Failed to open input file: {}", path.display()))?;
         loop {
             line.clear();
             if reader.read_line(&mut line)? == 0 {
@@ -71,7 +72,8 @@ pub fn run_process(args: ProcessArgs) -> Result<()> {
     );
     file_count = 0;
     for path in args.comments {
-        let mut reader = setup_reader(path, &pb)?;
+        let mut reader = setup_reader(&path, Some(&pb))
+            .with_context(|| format!("Failed to open input file: {}", path.display()))?;
         loop {
             line.clear();
             if reader.read_line(&mut line)? == 0 {

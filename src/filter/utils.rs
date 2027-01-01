@@ -111,7 +111,8 @@ pub fn run_filter(args: &FilterArgs, mb: MultiProgress) -> Result<()> {
         let pb = mb.add(pb);
         let mut writers = setup_file_writers(input_path, args).expect("Failed to setup file writers");
 
-        let mut reader = common::setup_reader(input_path, &pb).unwrap();
+        let mut reader = fileutils::read::setup_reader(input_path, Some(&pb))
+            .expect("Failed to open input file");
         let mut filtered_count = 0u64;
         let mut line = String::with_capacity(4096);
 
@@ -190,10 +191,8 @@ fn setup_file_writers<P: AsRef<std::path::Path>>(
     }
 
     // get the ext from outfile
-    let ext = if args.output.is_some() {
-        args.output
-            .as_ref()
-            .unwrap()
+    let ext = if let Some(output) = &args.output {
+        output
             .extension()
             .and_then(|s| s.to_str())
             .unwrap_or("jsonl")
@@ -256,8 +255,6 @@ fn process_and_write_line(
 
     Ok(true)
 }
-
-/// Experimental, write to parquet
 
 /// Flushes all open writers
 fn flush_writers(writers: OutputWriters) -> Result<()> {

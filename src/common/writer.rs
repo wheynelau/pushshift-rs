@@ -1,6 +1,6 @@
-use anyhow::{Error, Result};
+use anyhow::{Context, Result};
+use fileutils::CompressionConfig;
 use serde::{Deserialize, Serialize};
-use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
@@ -29,23 +29,20 @@ pub struct JsonEntryRef<'a> {
 pub fn setup_writer<P: AsRef<Path>>(
     filename: P,
     args: &CompressionArgs,
-) -> Result<Box<dyn Write>, Error> {
+) -> Result<Box<dyn Write>> {
     let path = filename.as_ref();
-    let outfile = File::create(path)?;
-    let writer: Box<dyn Write> = if path
+    let config = CompressionConfig::new(args.level, args.workers);
+    let inner = fileutils::write::setup_writer(path, Some(&config))
+        .with_context(|| format!("Failed to create output file: {}", path.display()))?;
+    if path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("zst"))
     {
-        let mut encoder = zstd::stream::write::Encoder::new(outfile, args.level)?;
-
-        encoder.multithread(args.workers)?;
-        Box::new(BufWriter::with_capacity(
-            IO_BUF_CAPACITY,
-            encoder.auto_finish(),
-        ))
+        // fileutils returns an unbuffered zstd AutoFinishEncoder; buffer writes
+        // so serde_json::to_writer does not trigger tiny FFI calls per token.
+        Ok(Box::new(BufWriter::with_capacity(IO_BUF_CAPACITY, inner)))
     } else {
-        // Write directly for other files (e.g., .jsonl)
-        Box::new(BufWriter::with_capacity(IO_BUF_CAPACITY, outfile))
-    };
-    Ok(writer)
+        // fileutils already wraps non-zst outputs in BufWriter.
+        Ok(inner)
+    }
 }
