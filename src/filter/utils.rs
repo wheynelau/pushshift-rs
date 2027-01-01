@@ -3,14 +3,16 @@ use gjson;
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 use rayon::prelude::*;
 use regex::Regex;
-use std::collections::HashMap;
-use std::fs::File;
-use std::io::{BufRead, BufWriter, Write};
+use std::io::Write;
 use std::time::Duration;
 
 use crate::cli::FilterArgs;
 use crate::common;
-type FileMap = HashMap<String, Box<dyn Write>>;
+
+enum OutputWriters {
+    Split(Vec<Box<dyn Write>>),
+    Combined(Box<dyn Write>),
+}
 
 pub fn validate_args(args: &FilterArgs) -> Result<()> {
     // 1. Use bail! for early returns. No more manual Error::new calls.
@@ -107,22 +109,29 @@ pub fn run_filter(args: &FilterArgs, mb: MultiProgress) -> Result<()> {
 
         let pb = setup_progress_bar(file_name);
         let pb = mb.add(pb);
-        let (mut file_map, mut combined_writer) =
-            setup_file_writers(input_path, args).expect("Failed to setup file writers");
+        let mut writers = setup_file_writers(input_path, args).expect("Failed to setup file writers");
 
-        let reader = common::setup_reader(input_path, &pb).unwrap();
+        let mut reader = common::setup_reader(input_path, &pb).unwrap();
         let mut filtered_count = 0u64;
+        let mut line = String::with_capacity(4096);
 
-        reader.lines().map_while(Result::ok).for_each(|line| {
-            if process_and_write_line(&line, args, &mut file_map, &mut combined_writer)
-                .is_ok_and(|b| b)
-            {
-                filtered_count += 1;
-                pb.set_message(format!("Filtering: {filtered_count}"));
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) => break,
+                Ok(_) => {
+                    if process_and_write_line(&line, args, &mut writers).is_ok_and(|b| b) {
+                        filtered_count += 1;
+                        if filtered_count & 0xFFF == 0 {
+                            pb.set_message(format!("Filtering: {filtered_count}"));
+                        }
+                    }
+                }
+                Err(_) => break,
             }
-        });
+        }
 
-        flush_writers(file_map, combined_writer).expect("Failed to flush writers");
+        flush_writers(writers).expect("Failed to flush writers");
         pb.finish_with_message(format!("Filtered: {filtered_count}"));
     });
     Ok(())
@@ -134,14 +143,14 @@ fn setup_progress_bar(filename: &str) -> ProgressBar {
     let template =
         format!("{filename}: [{{elapsed_precise}}] {{bytes}} ({{bytes_per_sec}}) {{msg}}");
     pb.set_style(ProgressStyle::with_template(&template).expect("Failed to set progress style"));
-    pb.enable_steady_tick(Duration::from_millis(10));
+    pb.enable_steady_tick(Duration::from_millis(100));
     pb
 }
 /// Sets up file writers based on split mode
 fn setup_file_writers<P: AsRef<std::path::Path>>(
     input_file: P,
     args: &FilterArgs,
-) -> Result<(Option<FileMap>, Option<BufWriter<File>>)> {
+) -> Result<OutputWriters> {
     // Generate timestamp for placeholder expansion
     let timestamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -194,29 +203,25 @@ fn setup_file_writers<P: AsRef<std::path::Path>>(
     };
 
     if args.split {
-        let map: FileMap = args
-            .name
-            .iter()
-            .map(|name| {
-                let filename = construct_filename(
-                    &template,
-                    &basename,
-                    Some(name),
-                    timestamp,
-                    &ext,
-                    append_ext,
-                );
-                let writer = common::setup_writer(filename, &args.compression)
-                    .expect("Unable to setup writer");
-                (name.clone(), writer)
-            })
-            .collect();
+        let mut writers = Vec::with_capacity(args.name.len());
+        for name in &args.name {
+            let filename = construct_filename(
+                &template,
+                &basename,
+                Some(name),
+                timestamp,
+                &ext,
+                append_ext,
+            );
+            let writer = common::setup_writer(filename, &args.compression)?;
+            writers.push(writer);
+        }
 
-        Ok((Some(map), None))
+        Ok(OutputWriters::Split(writers))
     } else {
         let filename = construct_filename(&template, &basename, None, timestamp, &ext, append_ext);
-        let outfile = File::create(&filename)?;
-        Ok((None, Some(BufWriter::new(outfile))))
+        let writer = common::setup_writer(&filename, &args.compression)?;
+        Ok(OutputWriters::Combined(writer))
     }
 }
 
@@ -225,58 +230,46 @@ fn setup_file_writers<P: AsRef<std::path::Path>>(
 fn process_and_write_line(
     line: &str,
     args: &FilterArgs,
-    file_map: &mut Option<FileMap>,
-    combined_writer: &mut Option<BufWriter<File>>,
+    writers: &mut OutputWriters,
 ) -> Result<bool> {
     // Extract and filter subreddit
     let subreddit = extract_json(line);
+    let sub_str = subreddit.str();
 
-    let is_match = args
+    let Some(match_idx) = args
         .name
         .iter()
-        .any(|name| name.eq_ignore_ascii_case(subreddit.str()));
-
-    if !is_match {
+        .position(|name| name.eq_ignore_ascii_case(sub_str))
+    else {
         return Ok(false);
-    }
-
-    let subreddit_key = subreddit.str().to_lowercase();
-
-    // Write to appropriate destination
-    let written = if args.split {
-        if let Some(map) = file_map {
-            if let Some(writer) = map.get_mut(&subreddit_key) {
-                writeln!(writer, "{line}")?;
-                true
-            } else {
-                false
-            }
-        } else {
-            false
-        }
-    } else if let Some(writer) = combined_writer {
-        writeln!(writer, "{line}")?;
-        true
-    } else {
-        false
     };
 
-    Ok(written)
+    // Write to appropriate destination
+    let writer = match writers {
+        OutputWriters::Split(list) => &mut list[match_idx],
+        OutputWriters::Combined(w) => w,
+    };
+    writer.write_all(line.as_bytes())?;
+    if !line.ends_with('\n') {
+        writer.write_all(b"\n")?;
+    }
+
+    Ok(true)
 }
 
 /// Experimental, write to parquet
 
 /// Flushes all open writers
-fn flush_writers(
-    file_map: Option<FileMap>,
-    combined_writer: Option<BufWriter<File>>,
-) -> Result<()> {
-    if let Some(map) = file_map {
-        for (_, mut writer) in map {
+fn flush_writers(writers: OutputWriters) -> Result<()> {
+    match writers {
+        OutputWriters::Split(list) => {
+            for mut writer in list {
+                writer.flush()?;
+            }
+        }
+        OutputWriters::Combined(mut writer) => {
             writer.flush()?;
         }
-    } else if let Some(mut writer) = combined_writer {
-        writer.flush()?;
     }
     Ok(())
 }
@@ -301,6 +294,12 @@ mod tests {
     fn test_extract() {
         // This should pass easily
         let line = r#"{"subreddit": "bar"}"#;
+        assert_eq!(extract_json(line).str(), "bar");
+    }
+
+    #[test]
+    fn test_extract_with_trailing_newline() {
+        let line = "{\"subreddit\": \"bar\"}\n";
         assert_eq!(extract_json(line).str(), "bar");
     }
 

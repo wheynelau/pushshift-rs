@@ -4,6 +4,8 @@ use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 
+const IO_BUF_CAPACITY: usize = 256 * 1024;
+
 /// Handles the reading of files
 pub fn setup_reader<P: AsRef<Path>>(
     input_path: P,
@@ -21,12 +23,15 @@ pub fn setup_reader<P: AsRef<Path>>(
         let mut decoder = zstd::stream::read::Decoder::new(progress_reader)
             .context("Failed to create zstd decoder")?;
         decoder.window_log_max(31)?;
-        Ok(Box::new(BufReader::new(decoder)))
+        Ok(Box::new(BufReader::with_capacity(IO_BUF_CAPACITY, decoder)))
     } else if path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl"))
     {
-        Ok(Box::new(BufReader::new(progress_reader)))
+        Ok(Box::new(BufReader::with_capacity(
+            IO_BUF_CAPACITY,
+            progress_reader,
+        )))
     } else {
         bail!(
             "Unsupported file type: {}",

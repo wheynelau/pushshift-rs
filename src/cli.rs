@@ -1,4 +1,4 @@
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand};
 
 #[derive(Parser)]
 #[command(name = "reddit-rs")]
@@ -14,12 +14,6 @@ pub enum Commands {
     Process(ProcessArgs),
     /// Filter Reddit data based on criteria
     Filter(FilterArgs),
-}
-/// BFS is not implemented yet
-#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]
-pub enum SearchMethod {
-    BFS,
-    DFS,
 }
 
 #[derive(Args, Clone)]
@@ -54,10 +48,6 @@ pub struct ProcessArgs {
 
     #[arg(short, long)]
     pub output: std::path::PathBuf,
-
-    /// Include score information in comment text
-    #[arg(long, default_value = "false", action = clap::ArgAction::SetTrue)]
-    pub include_scores: bool,
 
     #[command(flatten)]
     pub compression: CompressionArgs,

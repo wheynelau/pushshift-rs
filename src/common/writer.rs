@@ -6,12 +6,23 @@ use std::path::Path;
 
 use crate::cli::CompressionArgs;
 
+const IO_BUF_CAPACITY: usize = 256 * 1024;
+
 #[derive(Serialize, Deserialize)]
 pub struct JsonEntry {
     pub raw_content: String,
     pub length: usize,
     pub subreddit: String,
     pub permalink: Option<String>,
+    pub created_utc: Option<u64>,
+}
+
+#[derive(Serialize)]
+pub struct JsonEntryRef<'a> {
+    pub raw_content: &'a str,
+    pub length: usize,
+    pub subreddit: &'a str,
+    pub permalink: Option<&'a str>,
     pub created_utc: Option<u64>,
 }
 
@@ -28,10 +39,13 @@ pub fn setup_writer<P: AsRef<Path>>(
         let mut encoder = zstd::stream::write::Encoder::new(outfile, args.level)?;
 
         encoder.multithread(args.workers)?;
-        Box::new(encoder.auto_finish())
+        Box::new(BufWriter::with_capacity(
+            IO_BUF_CAPACITY,
+            encoder.auto_finish(),
+        ))
     } else {
         // Write directly for other files (e.g., .jsonl)
-        Box::new(BufWriter::new(outfile))
+        Box::new(BufWriter::with_capacity(IO_BUF_CAPACITY, outfile))
     };
     Ok(writer)
 }
